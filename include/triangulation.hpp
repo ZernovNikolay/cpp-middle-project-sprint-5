@@ -87,6 +87,10 @@ struct Edge {
 
 inline GeometryResult<std::vector<DelaunayTriangle>> DelaunayTriangulation(std::span<const Point2D> points) {
 
+    if (points.size() < 3) {
+        return std::unexpected(GeometryError::Unsupported);
+    }
+
     /*
     Триангуляция Делоне алгоритмом Боуэра-Ватсона
 
@@ -97,10 +101,26 @@ inline GeometryResult<std::vector<DelaunayTriangle>> DelaunayTriangulation(std::
     // Создаём список для хранения текущей триангуляции и добавляем в него "Супер-треугольник",
     // содержащий внутри себя все точки
 
-    Point2D super1;
-    Point2D super2;
-    Point2D super3;
+    double min_x = points[0].x, max_x = points[0].x;
+    double min_y = points[0].y, max_y = points[0].y;
+
+    for (const auto &p : points) {
+        min_x = std::min(min_x, p.x);
+        max_x = std::max(max_x, p.x);
+        min_y = std::min(min_y, p.y);
+        max_y = std::max(max_y, p.y);
+    }
+
+    double dx = max_x - min_x;
+    double dy = max_y - min_y;
+    double delta = std::max(dx, dy) * 10.0;
+
+    Point2D super1(min_x - delta, min_y - delta);
+    Point2D super2(min_x + 2 * delta, min_y - delta);
+    Point2D super3(min_x + dx / 2, min_y + 2 * delta);
+
     std::vector<DelaunayTriangle> triangulation;
+    triangulation.emplace_back(super1, super2, super3);
 
     /*
     Далее
@@ -131,7 +151,62 @@ inline GeometryResult<std::vector<DelaunayTriangle>> DelaunayTriangulation(std::
 
     Удаляем все треугольники, включающие вершины супер-треугольника.
     */
-    return std::unexpected(GeometryError::Unsupported);
+
+    for (const auto &point : points) {
+        std::vector<DelaunayTriangle> bad_triangles;
+
+        // Находим все "плохие" треугольники
+        for (const auto &triangle : triangulation) {
+            if (triangle.ContainsPoint(point)) {
+                bad_triangles.push_back(triangle);
+            }
+        }
+
+        // Формируем множество граничных рёбер
+        std::set<Edge> polygon_edges;
+        for (const auto &triangle : bad_triangles) {
+            std::vector<Edge> edges = {Edge(triangle.a, triangle.b), Edge(triangle.b, triangle.c),
+                                       Edge(triangle.c, triangle.a)};
+
+            for (const auto &edge : edges) {
+                auto it = polygon_edges.find(edge);
+                if (it != polygon_edges.end()) {
+                    polygon_edges.erase(it);
+                } else {
+                    polygon_edges.insert(edge);
+                }
+            }
+        }
+
+        // Удаляем плохие треугольники из триангуляции
+        triangulation.erase(std::remove_if(triangulation.begin(), triangulation.end(),
+                                           [&bad_triangles](const DelaunayTriangle &tri) {
+                                               return std::find_if(bad_triangles.begin(), bad_triangles.end(),
+                                                                   [&tri](const DelaunayTriangle &bad_tri) {
+                                                                       return tri.a == bad_tri.a &&
+                                                                              tri.b == bad_tri.b && tri.c == bad_tri.c;
+                                                                   }) != bad_triangles.end();
+                                           }),
+                            triangulation.end());
+
+        // Создаём новые треугольники из граничных рёбер и новой точки
+        for (const auto &edge : polygon_edges) {
+            triangulation.emplace_back(edge.p1, edge.p2, point);
+        }
+    }
+
+    // Удаляем все треугольники, включающие вершины супер-треугольника
+    triangulation.erase(
+        std::remove_if(triangulation.begin(), triangulation.end(),
+                       [&super1, &super2, &super3](const DelaunayTriangle &tri) {
+                           auto vertices = tri.vertices();
+                           return std::find(vertices.begin(), vertices.end(), super1) != vertices.end() ||
+                                  std::find(vertices.begin(), vertices.end(), super2) != vertices.end() ||
+                                  std::find(vertices.begin(), vertices.end(), super3) != vertices.end();
+                       }),
+        triangulation.end());
+
+    return triangulation;
 }
 }  // namespace geometry::triangulation
 
